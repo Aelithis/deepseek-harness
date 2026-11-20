@@ -19,7 +19,7 @@ interface NativeOwnerFields { llm: LlmRuntime; fiber: Fiber }
 type NativeOwner = NativeOwnerFields & { provider: 'deepseek-official'; config: OfficialNativeConfig }
 /** Configured model input of the native API-key owner. */
 type ModelConfig = ReturnType<OfficialNativeConfig['models']['get']>
-type EligibleOwner = NativeOwner & { modelConfig: ModelConfig; apiKeyRef?: string }
+type EligibleOwner = NativeOwner & { modelConfig: ModelConfig; apiKeyRef: string }
 
 function modelConfigOf(owner: NativeOwner): ModelConfig {
   return owner.config.models.get()
@@ -60,21 +60,20 @@ function awaitMetadata<T>(start: () => Promise<T>, signal: AbortSignal, track: (
 }
 
 function nativeOwner(ctx: Context, provider: PaidTranslationProvider): NativeOwner | undefined {
-  if (provider !== 'deepseek-official') return undefined
   const llm = ctx.get('llm'), loader = ctx.get('loader')
   if (llm === undefined || loader === undefined || !llm.listProviders().some(row => row.id === provider)) return undefined
   const directory = llm.listConfigurableProviders().find(row => row.provider === provider)
   if (directory === undefined || directory.settingsPath.length !== 0) return undefined
   const entry = [...loader.entries()].find(row => row.options.id === directory.settingsNs && row.options.name === OWNER_PACKAGE)
   if (entry?.fiber?.state !== FiberState.ACTIVE) return undefined
-  return { llm, fiber: entry.fiber, provider, config: entry.fiber.config as OfficialNativeConfig }
+  return { llm, fiber: entry.fiber.ctx.fiber, provider, config: entry.fiber.effectiveConfig as OfficialNativeConfig }
 }
 
 function unchanged(ctx: Context, provider: PaidTranslationProvider, previous: EligibleOwner): NativeOwner | undefined {
   const current = nativeOwner(ctx, provider)
   if (current === undefined || current.fiber !== previous.fiber
     || modelConfigOf(current) !== previous.modelConfig
-    || (current.provider === 'deepseek-official' && current.config.apiKeyEnv.get() !== previous.apiKeyRef)) return undefined
+    || current.config.apiKeyEnv.get() !== previous.apiKeyRef) return undefined
   return current
 }
 
@@ -84,17 +83,15 @@ async function eligible(ctx: Context, provider: PaidTranslationProvider, signal:
   const owner = nativeOwner(ctx, provider)
   if (owner === undefined) return undefined
   const modelConfig = modelConfigOf(owner)
-  const apiKeyRef = owner.provider === 'deepseek-official' ? owner.config.apiKeyEnv.get() : undefined
-  if (apiKeyRef !== undefined) {
-    const credentials = ctx.get('credentials')
-    if (credentials === undefined) {
-      if ((launchEnvironmentOf(ctx).get(apiKeyRef)?.value.length ?? 0) === 0) return undefined
-    } else if (!(await awaitMetadata(() => credentials.describe(credentialRef(apiKeyRef)), signal, track)).configured) return undefined
-  }
+  const apiKeyRef = owner.config.apiKeyEnv.get()
+  const credentials = ctx.get('credentials')
+  if (credentials === undefined) {
+    if ((launchEnvironmentOf(ctx).get(apiKeyRef)?.value.length ?? 0) === 0) return undefined
+  } else if (!(await awaitMetadata(() => credentials.describe(credentialRef(apiKeyRef)), signal, track)).configured) return undefined
   const catalog = await awaitMetadata(() => owner.llm.listModels(provider), signal, track)
   signal.throwIfAborted()
   if (!catalog.some(model => model.id === MODEL)) return undefined
-  const accepted = { ...owner, modelConfig, ...apiKeyRef === undefined ? {} : { apiKeyRef } }
+  const accepted = { ...owner, modelConfig, apiKeyRef }
   return unchanged(ctx, provider, accepted) === undefined ? undefined : accepted
 }
 

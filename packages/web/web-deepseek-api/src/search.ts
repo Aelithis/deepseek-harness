@@ -5,7 +5,7 @@
  */
 import type { WebSearchProvider, WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 import {
-  dispatchDeepSeekWeb, hasDeepSeekWebCredential, invalidResponse, isRecord,
+  dispatchDeepSeekWeb, hasDeepSeekWebCredential, invalidResponse, isRecord, searchAborted,
   type DeepSeekWebAuth, type DeepSeekWebGuidance,
 } from './transport.ts'
 
@@ -18,23 +18,26 @@ export const DEEPSEEK_WEB_API_BASE_URL = 'https://api.deepseek.com/v1/tools'
 /** Default Search API result count, the service's own default. */
 export const DEEPSEEK_DEFAULT_COUNT = 10
 
-/** Settings named by endpoint failures of either API in this package. */
-export const DEEPSEEK_WEB_API_GUIDANCE: Omit<DeepSeekWebGuidance, 'subject'> = {
-  plugin: 'web-deepseek-api', field: 'baseURL', label: 'Search / Fetch API base URL', page: 'Web search',
-}
+/** Default Search requests started per second, the service's account-wide 5 QPS limit. */
+export const DEEPSEEK_SEARCH_REQUESTS_PER_SECOND = 5
 
 /** Authentication, endpoint, and result settings snapshotted for one search. */
-export interface DeepSeekSearchApiOptions extends DeepSeekWebAuth {
-  /** API base including its path prefix; `/search` is appended. */
-  baseURL: string
+export interface DeepSeekSearchApiOptions {
+  /** Ordered authentication sources of the search; `/search` is appended to the base of the source sent. */
+  auth: DeepSeekWebAuth
+  /** Settings that endpoint failures of the search name. */
+  guidance: DeepSeekWebGuidance
   /** Results requested per search, from 1 through 50; a smaller request bound wins. */
   count: number
+  /** Most Search requests this provider starts in any one-second window. */
+  requestsPerSecond: number
 }
 
 /**
  * Validate a Search API response and project its sources into the web service.
  * @param response - untrusted JSON from the Search endpoint.
- * @returns sources with provider order and nullable publication dates preserved.
+ * @returns sources with provider order, the display `snippet`, the model-facing `summary`, and nullable
+ *   publication dates preserved.
  * @throws {@link WebError} when the response does not contain valid search results.
  */
 export function mapSearchResponse(response: unknown): WebSearchResult {
@@ -42,11 +45,13 @@ export function mapSearchResponse(response: unknown): WebSearchResult {
   const sources = response.results.map((item: unknown) => {
     if (!isRecord(item) || typeof item.url !== 'string' || item.url.length === 0
       || typeof item.title !== 'string' || typeof item.snippet !== 'string'
+      || (item.summary !== undefined && typeof item.summary !== 'string')
       || (item.date !== null && typeof item.date !== 'string')) throw invalidResponse()
     return {
       url: item.url,
       ...item.title.length > 0 ? { title: item.title } : {},
       ...item.snippet.length > 0 ? { snippet: item.snippet } : {},
+      ...typeof item.summary === 'string' && item.summary.length > 0 ? { summary: item.summary } : {},
       ...item.date !== null && item.date.length > 0 ? { publishedAt: item.date } : {},
     }
   })
@@ -59,6 +64,13 @@ export function mapSearchResponse(response: unknown): WebSearchResult {
  */
 export class DeepSeekSearchApiProvider implements WebSearchProvider {
   readonly id = DEEPSEEK_SEARCH_API_PROVIDER_ID
+  /** Monotonic start times (ms) of requests inside the current window, oldest first. */
+  private readonly starts: number[] = []
+  /** Picker description: what this provider suits and what it costs or cannot do. */
+  readonly description: NonNullable<WebSearchProvider['description']> = {
+    en: 'Incurs charges through the configured API key.',
+    zh: '使用配置的 API Key 计费。',
+  }
 
   /**
    * @param resolveOptions - the options for the NEXT search, read once at each
@@ -66,24 +78,64 @@ export class DeepSeekSearchApiProvider implements WebSearchProvider {
    */
   constructor(private readonly resolveOptions: () => DeepSeekSearchApiOptions) {}
 
-  async available(): Promise<boolean> {
+  available(): boolean {
     const options = this.resolveOptions()
-    return await hasDeepSeekWebCredential(options) && URL.canParse(options.baseURL) && isPositiveInteger(options.count)
+    return hasDeepSeekWebCredential(options.auth)
+      && options.auth.sources.every(source => source.kind === 'misconfigured' || URL.canParse(source.baseURL))
+      && isPositiveInteger(options.count) && isPositiveInteger(options.requestsPerSecond)
   }
 
-  search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
+  async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
     const options = this.resolveOptions()
-    return dispatchDeepSeekWeb(options, {
-      endpoint: `${options.baseURL.replace(/\/+$/u, '')}/search`,
+    return dispatchDeepSeekWeb(options.auth, {
+      path: '/search',
       body: {
         query: request.query,
         count: Math.min(options.count, request.maxResults ?? options.count),
         need_content: false,
       },
       decode: mapSearchResponse,
-      guidance: { subject: 'Search', ...DEEPSEEK_WEB_API_GUIDANCE },
+      waitToSend: waitSignal => this.waitForRequestSlot(options.requestsPerSecond, waitSignal),
+      guidance: options.guidance,
     }, signal)
   }
+
+  /**
+   * Wait until fewer than `limit` requests started within the last second,
+   * inclusive of its first millisecond, then record this start.
+   * @throws {@link WebError} `WEB_ABORTED` when `signal` aborts while waiting.
+   */
+  private async waitForRequestSlot(limit: number, signal?: AbortSignal): Promise<void> {
+    for (;;) {
+      if (signal?.aborted === true) throw searchAborted(signal)
+      const now = performance.now()
+      let oldest = this.starts[0]
+      while (oldest !== undefined && oldest < now - 1000) {
+        this.starts.shift()
+        oldest = this.starts[0]
+      }
+      if (oldest === undefined || this.starts.length < limit) {
+        this.starts.push(now)
+        return
+      }
+      await abortableDelay(oldest + 1001 - now, signal)
+    }
+  }
+}
+
+/** Resolve after `ms`, or early when `signal` aborts; the caller rechecks the signal. */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** True for positive integral request limits. */

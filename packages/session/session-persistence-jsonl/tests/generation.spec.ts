@@ -1548,12 +1548,17 @@ describe('JSONL immutable generation publication', () => {
   it.each(['torn', 'old', 'invalid-json'] as const)(
     'rejects a %s staged candidate before publication',
     async (mode) => {
-      const root = await tempRoot()
+      const root = join(await tempRoot(), '.tmp')
+      await mkdir(root)
       const request = options(root)
-      await writeFile(request.sourcePath, line(header(0)) + line(event0))
+      const source = line(header(0)) + line(event0)
+      await writeFile(request.sourcePath, source)
+      const stageReads: string[] = []
       const readFileForStage = async (path: string, signal?: AbortSignal) => {
         const bytes = await readFile(path, signal === undefined ? undefined : { signal })
-        if (!path.includes('.tmp')) return bytes
+        const name = basename(path)
+        if (!name.startsWith('session.migration.') || !name.endsWith('.jsonl.tmp')) return bytes
+        stageReads.push(path)
         if (mode === 'torn') return bytes.subarray(0, -1)
         if (mode === 'old') return Buffer.from(line(header(0)) + line(event0))
         return Buffer.from(line(header(SESSION_FORMAT_VERSION)) + '{not-json}\n')
@@ -1569,6 +1574,8 @@ describe('JSONL immutable generation publication', () => {
             ? `uses log format v0, older than the supported v${SESSION_FORMAT_VERSION}`
             : 'unparsable committed event at line 1',
       )
+      expect(stageReads).toHaveLength(1)
+      expect(await readFile(request.sourcePath, 'utf8')).toBe(source)
       expect(await readdir(root)).toEqual(['session.jsonl'])
     },
   )

@@ -181,6 +181,7 @@ export function mapAnthropicResponse(response: AnthropicResponse): WebSearchResu
 
 /** Authentication headers for one search, tagged by the credential that produced them. */
 interface SearchAuth {
+  /** API-key authentication. */
   readonly kind: 'api-key'
   /** Headers carrying the credential. */
   readonly headers: Readonly<Record<string, string>>
@@ -192,6 +193,11 @@ interface SearchAuth {
  */
 export class DeepSeekSearchProvider implements WebSearchProvider {
   readonly id = DEEPSEEK_PROVIDER_ID
+  /** Picker description: what this provider suits and what it costs or cannot do. */
+  readonly description: NonNullable<WebSearchProvider['description']> = {
+    en: 'Slower, and every search uses extra model tokens. Requires a configured API key.',
+    zh: '每次搜索额外消耗模型 token，使用配置的 API Key 计费。',
+  }
 
   /**
    * @param resolveOptions - the options for the NEXT operation, snapshotted
@@ -202,11 +208,12 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
    */
   constructor(private readonly resolveOptions: () => DeepSeekSearchProviderOptions) {}
 
-  async available(): Promise<boolean> {
+  available(): boolean {
     const options = this.resolveOptions()
-    const key = options.apiKey || (options.resolveApiKey === undefined ? undefined : await resolveCredential(options.resolveApiKey))
-    return key !== undefined && key.length > 0 && URL.canParse(options.baseURL)
-      && isPositiveInteger(options.maxTokens) && isPositiveInteger(options.maxUses)
+    return ((options.apiKey?.length ?? 0) > 0 || options.resolveApiKey !== undefined)
+      && URL.canParse(options.baseURL)
+      && isPositiveInteger(options.maxTokens)
+      && isPositiveInteger(options.maxUses)
   }
 
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
@@ -260,6 +267,7 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
     if (!response.ok) {
       const status = response.status
       let message = `DeepSeek API error (HTTP ${status})`
+      let aborted: WebError | undefined
       try {
         const parsed = await response.json() as AnthropicError
         const detail = typeof parsed.error === 'string' ? parsed.error : parsed.error?.message ?? parsed.message
@@ -268,11 +276,12 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
         // An abort fired mid-body must surface as WEB_ABORTED, not be swallowed
         // into a generic HTTP-error message — cancellation is not a provider
         // error (the seam's cancellation contract).
-        if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error)
+        if (signal?.aborted === true || isAbortError(error)) aborted = searchAborted(signal, error)
         // Otherwise: the HTTP status is already captured in `message` above; a
         // malformed/non-JSON error body (normal for gateway 5xx/429s) can only
         // cost a richer provider message, never the real error.
       }
+      if (aborted !== undefined) throw aborted
       throw searchEndpointError(endpoint, message)
     }
 
@@ -355,8 +364,8 @@ function searchEndpointError(endpoint: string, message: string, cause?: unknown)
   return new WebError(
     `${message}\n\nThe web request used endpoint ${JSON.stringify(endpoint)}. `
     + 'Search endpoint configuration is separate from chat. If that endpoint is not intended, '
-    + 'guide the user to Plugins > Built-in plugin settings > Web search, where they can '
-    + 'change and save Messages API base URL. If that settings page is unavailable, the user can set '
+    + 'guide the user to Plugins > Built-in plugin settings > Web search and fetch, select DeepSeek (legacy) under Search, '
+    + 'and change and save its Base URL. If that settings page is unavailable, the user can set '
     + 'web-search-deepseek.baseURL to a trusted DeepSeek endpoint. Only the user should choose or change the endpoint.',
     'WEB_PROVIDER_ERROR',
     cause === undefined ? undefined : { cause },

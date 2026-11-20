@@ -15,7 +15,7 @@ function decodeNativeHeader(value: unknown): SessionFormatHeader {
   if (!isSessionFormatJsonObject(value) || value['version'] !== 4 || value['type'] !== 'session') throw new SessionFormatError('expected format v4 physical header')
   const { type: _type, ...header } = snapshotSessionFormatJson(value, 'format v4 physical header') as SessionFormatHeader
   assertReleasedV4Header(header)
-  return orderedHeader(header as SessionFormatHeader)
+  return orderedHeader(header)
 }
 
 function orderedHeader(header: SessionFormatHeader): SessionFormatHeader {

@@ -57,7 +57,7 @@ it('opens a fresh private workspace directly without account or update IPC', asy
   vi.stubGlobal('process', { ...process, resourcesPath: '/resources' })
   vi.stubEnv('DSH_HOME', '/custom-private-home')
   await import('../src/main.ts')
-  await vi.waitFor(() => expect(harness.windows[0]?.show).toHaveBeenCalledOnce())
+  await vi.waitFor(() => { expect(harness.windows[0]?.show).toHaveBeenCalledOnce() })
   expect(harness.hostStart).toHaveBeenCalledOnce()
   expect(harness.applyRelease).toHaveBeenCalledOnce()
   expect(harness.windows).toHaveLength(1)

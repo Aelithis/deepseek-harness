@@ -22,7 +22,11 @@ describe('private desktop distribution', () => {
     for (const removed of ['connectDesktopWelcome', 'DesktopUpdateCoordinator', 'DesktopMandatoryUpdatePolicy', 'DesktopPlatformView', 'desktop_app_launch']) {
       expect(main).not.toContain(removed)
     }
-    const manifest = JSON.parse(source('package.json'))
+    const manifest: unknown = JSON.parse(source('package.json'))
+    if (manifest === null || typeof manifest !== 'object'
+      || !('dependencies' in manifest) || !('devDependencies' in manifest)) {
+      throw new Error('desktop: package manifest is missing dependency fields')
+    }
     for (const removed of ['electron-updater', '@deepseek-ai/dsh-deepseek-account', '@deepseek-ai/dsh-client-product-analytics']) {
       expect(manifest.dependencies).not.toHaveProperty(removed)
       expect(manifest.devDependencies).not.toHaveProperty(removed)

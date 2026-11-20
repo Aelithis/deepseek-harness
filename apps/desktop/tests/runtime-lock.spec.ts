@@ -50,7 +50,7 @@ it('accepts reviewed external bytes and separately verified local package archiv
     'parser@2.4.0': { resolution: { integrity: 'sha512-parser' } },
     '@test/provider@file:local.tgz': { resolution: { integrity: 'sha512-local', tarball: 'file:local.tgz' } },
   } }))
-  expect(() => verifyRuntimeDependencyLock(project, source)).not.toThrow()
+  expect(() => { verifyRuntimeDependencyLock(project, source) }).not.toThrow()
 })
 
 it('omits incompatible workspace binaries without replacing the target source build with a registry package', () => {
@@ -79,5 +79,5 @@ it.each([
 ])('rejects unreviewed dependency %s before runtime installation', (key, integrity) => {
   const { source, project } = fixture()
   writeFileSync(join(project, 'pnpm-lock.yaml'), yaml.dump({ packages: { [key]: { resolution: { integrity } } } }))
-  expect(() => verifyRuntimeDependencyLock(project, source)).toThrow('outside the repository lockfile')
+  expect(() => { verifyRuntimeDependencyLock(project, source) }).toThrow('outside the repository lockfile')
 })

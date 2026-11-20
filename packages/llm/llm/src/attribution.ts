@@ -29,10 +29,12 @@ export interface AppIdentity {
   version: string
   /** Repository home URL of the app, used as the `User-Agent` comment. */
   url: string
+  /** RFC 9110 product token appended after the comment, such as `dsh-profile/web`. */
+  suffix?: string | undefined
 }
 
 /**
- * The harness's own identity: the default every adapter sends. Deployments
+ * The harness's fixed identity sent by default, without local profile or session identifiers. Deployments
  * that need a white-label identity pass their own {@link AppIdentity} to
  * {@link attributionHeaders} — omission falls back to this default; nothing
  * can suppress attribution entirely.
@@ -44,14 +46,15 @@ export const APP_IDENTITY: AppIdentity = {
 }
 
 /**
- * The standard `User-Agent` value: `product/version (+url)`. The
+ * The standard `User-Agent` value: `product/version (+url)`, then ` suffix` when present. The
  * parenthesized `+url` comment is the conventional self-identification form
  * (RFC 9110 §10.1.5 product + comment syntax).
  * @param identity - the identity to render; defaults to {@link APP_IDENTITY}.
  * @returns the ready-to-send header value.
  */
 export function userAgent(identity: AppIdentity = APP_IDENTITY): string {
-  return `${identity.product}/${identity.version} (+${identity.url})`
+  const base = `${identity.product}/${identity.version} (+${identity.url})`
+  return identity.suffix === undefined ? base : `${base} ${identity.suffix}`
 }
 
 /**

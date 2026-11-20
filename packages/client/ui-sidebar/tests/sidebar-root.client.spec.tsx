@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
+import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
+import { useState, type ReactNode } from 'react'
+import { Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ShortcutCatalogEntry, ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { allowAllAccess, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
-  SidebarFooterActionOwnerProps, SidebarRootComponentProps, SidebarSectionOwnerProps,
+  SidebarFooterActionOwnerProps, SidebarPanelMetadata, SidebarRootComponentProps, SidebarSectionHookContext, SidebarSectionOwnerProps,
+  SidebarSessionActionOwnerProps,
   SidebarSettingsOwnerProps,
 } from '../src/client/contract/slots.ts'
 import { SidebarRoot } from '../src/client/SidebarRoot.tsx'
@@ -23,6 +27,7 @@ afterEach(() => {
   delete document.documentElement.dataset.platform
   vi.unstubAllEnvs()
   vi.useRealTimers()
+  Reflect.deleteProperty(navigator, 'clipboard')
 })
 
 // The shell never reads the global hooks itself, but they ride the standard
@@ -32,36 +37,46 @@ type AttentionSnapshot = Parameters<Parameters<SidebarRootComponentProps['useSes
 const noAttention: AttentionSnapshot = new Map()
 const useSessionStatus: SidebarRootComponentProps['useSessionStatus'] = selector => selector(noAttention)
 
-function mountShell({ collapsed = false, width = 300, shortcuts = [] }: {
+function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts = [], panels = [], content }: {
   collapsed?: boolean
   width?: number
+  drawer?: boolean
   shortcuts?: readonly ShortcutCatalogEntry[]
+  panels?: readonly SidebarPanelMetadata[]
+  content?: ReactNode
 } = {}) {
   const startSession = vi.fn()
   const toggleSidebar = vi.fn()
   let regionOwner: SidebarSectionOwnerProps | undefined
+  let regionContext: SidebarSectionHookContext | undefined
   let settingsOwner: SidebarSettingsOwnerProps | undefined
   let footerActionOwner: SidebarFooterActionOwnerProps | undefined
+  let sessionActionOwner: SidebarSessionActionOwnerProps | undefined
+  let sessionActionChildren: ReactNode
   const brandMark = <span data-testid="custom-brand-mark">M</span>
   const brandName = <span data-testid="custom-brand-name">Custom Brand</span>
-  let current = { collapsed, width }
+  let current = { collapsed, width, drawer }
   const root = () => (
     <SidebarRoot
+      drawer={current.drawer}
       collapsed={current.collapsed} width={current.width}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
-      usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector(panels)} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector(shortcuts)}
-      useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={startSession} toggleSidebar={toggleSidebar} t={t}
+      renderFactorySlot={() => <span aria-hidden="true">P</span>}
       renderSlot={((
         key: string,
-        owner: SidebarFooterActionOwnerProps | SidebarSectionOwnerProps | SidebarSettingsOwnerProps,
+        owner: SidebarFooterActionOwnerProps | SidebarSectionOwnerProps | SidebarSessionActionOwnerProps | SidebarSettingsOwnerProps,
+        opts?: { hookContext?: SidebarSectionHookContext; children?: ReactNode },
       ) => {
         if (key === 'sidebar.brand.mark') return brandMark
         if (key === 'sidebar.brand.name') return brandName
         if (key === 'sidebar.toggle.badge') return null
+        if (key === 'sidebar.panellist') return <span aria-hidden="true">P</span>
         if (key === 'sidebar.settings') {
           settingsOwner = owner
           return <div data-testid="settings-seat" data-wide={owner.wide} />
@@ -70,8 +85,14 @@ function mountShell({ collapsed = false, width = 300, shortcuts = [] }: {
           footerActionOwner = owner
           return <div data-testid="footer-action-seat" data-wide={owner.wide} />
         }
+        if (key === 'sidebar.session.action') {
+          sessionActionOwner = owner
+          sessionActionChildren = opts?.children
+          return <>{opts?.children}<div data-testid="session-action-seat" data-wide={owner.wide} /></>
+        }
         regionOwner = owner as SidebarSectionOwnerProps
-        return <div data-testid="region" data-wide={owner.wide} />
+        regionContext = opts?.hookContext
+        return <div data-testid="region" data-wide={owner.wide}>{content}</div>
       }) as SidebarRootComponentProps['renderSlot']}
     />
   )
@@ -83,6 +104,10 @@ function mountShell({ collapsed = false, width = 300, shortcuts = [] }: {
       if (regionOwner === undefined) throw new Error('region owner not rendered')
       return regionOwner
     },
+    regionContext: () => {
+      if (regionContext === undefined) throw new Error('region hookContext not rendered')
+      return regionContext
+    },
     settingsOwner: () => {
       if (settingsOwner === undefined) throw new Error('settings owner not rendered')
       return settingsOwner
@@ -91,6 +116,11 @@ function mountShell({ collapsed = false, width = 300, shortcuts = [] }: {
       if (footerActionOwner === undefined) throw new Error('footer action owner not rendered')
       return footerActionOwner
     },
+    sessionActionOwner: () => {
+      if (sessionActionOwner === undefined) throw new Error('session action owner not rendered')
+      return sessionActionOwner
+    },
+    sessionActionChildren: () => sessionActionChildren,
     rerender(next: Partial<typeof current>) {
       current = { ...current, ...next }
       view.rerender(root())
@@ -106,6 +136,12 @@ describe('SidebarRoot shell', () => {
     // The settings seat rides the same wide flag (ui-settings renders the row).
     expect(b.settingsOwner().wide).toBe(true)
     expect(b.footerActionOwner().wide).toBe(true)
+    expect(b.sessionActionOwner().wide).toBe(true)
+    // The HOC layer receives the New-session row content as its children.
+    expect(b.sessionActionChildren()).toBeTruthy()
+    // Session actions follow New session inside the same row.
+    const newSession = screen.getAllByRole('button', { name: 'New session' }).at(-1)
+    expect(newSession?.nextElementSibling).toBe(screen.getByTestId('session-action-seat'))
     // Expanded: the request is a no-op (no accidental collapse).
     b.regionOwner().expandSidebar()
     expect(b.toggleSidebar).not.toHaveBeenCalled()
@@ -121,6 +157,7 @@ describe('SidebarRoot shell', () => {
     b.rerender({})
     expect(b.regionOwner().wide).toBe(false)
     expect(b.footerActionOwner().wide).toBe(false)
+    expect(b.sessionActionOwner().wide).toBe(false)
     expect(screen.getByTestId('region')).toBeTruthy()
     b.regionOwner().expandSidebar()
     expect(b.toggleSidebar).toHaveBeenCalledOnce()
@@ -134,16 +171,11 @@ describe('SidebarRoot shell', () => {
 
 })
 
-describe('Windows caption New Session analytics', () => {
-  afterEach(() => { document.documentElement.removeAttribute('data-windows-titlebar') })
-
-})
-
 describe('Windows caption tooltips', () => {
   afterEach(() => { document.documentElement.removeAttribute('data-windows-titlebar') })
 
   const hover = (button: HTMLElement): void => {
-    fireEvent.mouseEnter(button)
+    fireEvent.pointerEnter(button)
     act(() => { vi.advanceTimersByTime(500) })
   }
 
@@ -181,4 +213,179 @@ it('uses the same effective sidebar binding for hover/focus hints and ARIA', () 
   expect(toggle.getAttribute('aria-keyshortcuts')).toBe('Meta+B')
   fireEvent.focus(toggle)
   expect(Array.from(screen.getByRole('tooltip').querySelectorAll('kbd'), key => key.textContent)).toEqual(['⌘', 'B'])
+})
+
+it('retains drawer content through close and restores focus without entering an editor', () => {
+  const opener = document.createElement('button')
+  document.body.append(opener)
+  try {
+    opener.focus()
+    expect(document.activeElement).toBe(opener)
+    const h = mountShell({ drawer: true })
+    const dialog = screen.getByRole('dialog', { name: 'Navigation' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.getAttribute('data-shortcut-modal')).toBe('sidebar')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse sidebar' }))
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    const region = screen.getByTestId('region')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(h.toggleSidebar).toHaveBeenCalledOnce()
+    h.rerender({ collapsed: true })
+    expect(dialog.hasAttribute('aria-modal')).toBe(false)
+    expect(document.activeElement).toBe(opener)
+    expect(screen.getByTestId('region')).toBe(region)
+    expect(h.regionOwner().wide).toBe(true)
+  } finally {
+    opener.remove()
+  }
+})
+
+it('moves focus into the drawer from a focused SVG element', () => {
+  const opener = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  opener.setAttribute('tabindex', '0')
+  document.body.append(opener)
+  try {
+    opener.focus()
+    expect(document.activeElement).toBe(opener)
+    mountShell({ drawer: true })
+    expect(screen.getByRole('dialog', { name: 'Navigation' }).contains(document.activeElement)).toBe(true)
+  } finally {
+    opener.remove()
+  }
+})
+
+it('keeps focus in a foreground dialog when the drawer closes behind it', () => {
+  const opener = document.createElement('button')
+  document.body.append(opener)
+  try {
+    opener.focus()
+    const h = mountShell({ drawer: true })
+    render(<Modal open headless title="Settings" onClose={vi.fn()}><button>Settings control</button></Modal>)
+    const control = screen.getByRole('button', { name: 'Settings control' })
+    expect(document.activeElement).toBe(control)
+    h.rerender({ collapsed: true })
+    expect(document.activeElement).toBe(control)
+  } finally {
+    opener.remove()
+  }
+})
+
+it('moves focus to the rail toggle when the drawer opener unmounts', () => {
+  vi.useFakeTimers()
+  const opener = document.createElement('button')
+  document.body.append(opener)
+  try {
+    opener.focus()
+    const h = mountShell({ drawer: true })
+    const dialog = screen.getByRole('dialog', { name: 'Navigation' })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    opener.remove()
+    h.rerender({ drawer: false, collapsed: true, width: 56 })
+    act(() => { vi.advanceTimersByTime(150) })
+    expect(screen.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open sidebar' }))
+  } finally {
+    opener.remove()
+  }
+})
+
+it('moves focus from drawer search to the rail toggle before wide content unmounts', () => {
+  vi.useFakeTimers()
+  const h = mountShell({ drawer: true, content: <input aria-label="Search" /> })
+  screen.getByRole('textbox', { name: 'Search' }).focus()
+  h.rerender({ drawer: false, collapsed: true, width: 56 })
+  act(() => { vi.advanceTimersByTime(150) })
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open sidebar' }))
+})
+
+it.each(['dialog', 'outside'] as const)('preserves %s focus when a drawer becomes a rail without its opener', (destination) => {
+  vi.useFakeTimers()
+  const opener = document.createElement('button')
+  const outside = document.createElement('button')
+  document.body.append(opener, outside)
+  try {
+    opener.focus()
+    const h = mountShell({ drawer: true })
+    let control: HTMLElement = outside
+    if (destination === 'dialog') {
+      render(<Modal open headless title="Settings" onClose={vi.fn()}><button>Settings control</button></Modal>)
+      control = screen.getByRole('button', { name: 'Settings control' })
+    } else {
+      outside.focus()
+    }
+    expect(document.activeElement).toBe(control)
+    opener.remove()
+    h.rerender({ drawer: false, collapsed: true, width: 56 })
+    act(() => { vi.advanceTimersByTime(150) })
+    expect(document.activeElement).toBe(control)
+  } finally {
+    opener.remove()
+    outside.remove()
+  }
+})
+
+it('closes a drawer opened from a focused SVG element', () => {
+  const opener = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  opener.setAttribute('tabindex', '0')
+  document.body.append(opener)
+  try {
+    opener.focus()
+    expect(document.activeElement).toBe(opener)
+    const h = mountShell({ drawer: true })
+    const dialog = screen.getByRole('dialog', { name: 'Navigation' })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    h.rerender({ collapsed: true })
+    expect(dialog.hasAttribute('aria-modal')).toBe(false)
+  } finally {
+    opener.remove()
+  }
+})
+
+it.each(['menu', 'outside', 'dialog'] as const)('closes an obscured sidebar menu while preserving %s focus', async (destination) => {
+  function Content() {
+    const [open, setOpen] = useState(true)
+    return <><Menu open={open} onClose={() => { setOpen(false) }} portal
+      anchor={<button>View options</button>} items={[{ id: 'flat', label: 'Flat list' }]} />
+    {destination === 'dialog' && <Modal open title="Settings" closeLabel="Close" onClose={vi.fn()}><button>Settings control</button></Modal>}
+    </>
+  }
+  render(<><button data-sidebar-opener>Open navigation</button><button>Outside control</button></>)
+  const h = mountShell({ collapsed: true, width: 56, content: <Content /> })
+  let target: HTMLElement = screen.getByRole('menuitem')
+  if (destination === 'outside') target = screen.getByRole('button', { name: 'Outside control' })
+  if (destination === 'dialog') target = screen.getByRole('button', { name: 'Settings control' })
+  target.focus()
+  screen.getByTestId('region').setAttribute('inert', '')
+  h.rerender({ drawer: true })
+  await waitFor(() => { expect(screen.queryByRole('menuitem')).toBeNull() })
+  expect(document.activeElement).toBe(destination === 'menu'
+    ? screen.getByRole('button', { name: 'Open navigation' }) : target)
+})
+
+it.each(['menu', 'outside', 'dialog'] as const)('returns global context-menu focus on collapse while preserving %s focus', (destination) => {
+  render(<><button data-sidebar-opener>Open navigation</button><button>Outside control</button></>)
+  const h = mountShell({ content: <button aria-controls="session-menu">Session actions</button> })
+  screen.getByRole('button', { name: 'Session actions' }).focus()
+  render(<div role="menu" id="session-menu"><button role="menuitem">Copy</button></div>)
+  let target = screen.getByRole('menuitem')
+  if (destination === 'outside') target = screen.getByRole('button', { name: 'Outside control' })
+  if (destination === 'dialog') {
+    render(<Modal open title="Settings" closeLabel="Close" onClose={vi.fn()}><button>Settings control</button></Modal>)
+    target = screen.getByRole('button', { name: 'Settings control' })
+  }
+  target.focus()
+  h.rerender({ drawer: true, collapsed: true })
+  expect(document.activeElement).toBe(destination === 'menu'
+    ? screen.getByRole('button', { name: 'Open navigation' }) : target)
+})
+
+it.each([false, true])('moves hidden sidebar focus only to an available opener (%s)', (hasOpener) => {
+  render(<button data-sidebar-opener={hasOpener || undefined}>Open navigation</button>)
+  const h = mountShell({ collapsed: true, width: 56 })
+  const previous = screen.getByRole('button', { name: 'Open sidebar' })
+  previous.focus()
+  h.rerender({ drawer: true })
+  const expected = hasOpener ? screen.getByRole('button', { name: 'Open navigation' }) : previous
+  expect(document.activeElement).toBe(expected)
+  if (hasOpener) expect(expected.hasAttribute('data-dsh-automatic-focus')).toBe(true)
 })

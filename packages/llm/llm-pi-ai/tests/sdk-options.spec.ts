@@ -66,7 +66,7 @@ describe('pi-ai SDK retry boundary', () => {
       temperature: 0.4, maxTokens: 128,
     })) { /* drain */ }
 
-    const sdkOptions = streamSimple.mock.calls[0]?.[2]
+    const sdkOptions: unknown = streamSimple.mock.calls[0]?.[2]
     expect(sdkOptions).toMatchObject({ maxRetries: 0, apiKey: 'test-key', temperature: 0.4, maxTokens: 128 })
     expect(sdkOptions).not.toHaveProperty('sessionId')
     expect(JSON.stringify(sdkOptions)).not.toContain(sessionId)

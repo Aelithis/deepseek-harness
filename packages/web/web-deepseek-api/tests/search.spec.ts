@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -12,15 +13,21 @@ import {
   type DeepSeekSearchApiOptions,
 } from '@deepseek-ai/dsh-web-deepseek-api'
 import * as webApiPlugin from '@deepseek-ai/dsh-web-deepseek-api'
+import { DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
+import { customGuidance } from './guidance.ts'
 
 /** Construct the provider over a fixed options value; production passes a live thunk. */
 const searchProvider = (options: DeepSeekSearchApiOptions): DeepSeekSearchApiProvider =>
   new DeepSeekSearchApiProvider(() => options)
 
+const BASE = 'https://api.deepseek.test/api/v1/tools'
+const auth = (key: string, baseURL = BASE): DeepSeekSearchApiOptions['auth'] => ({ sources: [{ kind: 'api-key', baseURL, key }] })
+
 const options = {
-  apiKey: 'ds-key',
-  baseURL: 'https://api.deepseek.test/api/v1/tools',
+  auth: auth('ds-key'),
   count: 10,
+  requestsPerSecond: 5,
+  guidance: customGuidance('search'),
 }
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -44,9 +51,9 @@ function searchResponse() {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('mapSearchResponse', () => {
-  it('maps source titles, snippets and nullable dates in provider order', () => {
+  it('maps source titles, snippets, summaries and nullable dates in provider order', () => {
     expect(mapSearchResponse(searchResponse())).toEqual({ sources: [
-      { url: 'https://a.test', title: 'A', snippet: 'excerpt for A', publishedAt: '2026-02-02T16:00:00+00:00' },
+      { url: 'https://a.test', title: 'A', snippet: 'excerpt for A', summary: 'longer summary for A', publishedAt: '2026-02-02T16:00:00+00:00' },
       { url: 'https://b.test', title: 'B' },
     ], truncated: false })
   })
@@ -61,30 +68,35 @@ describe('mapSearchResponse', () => {
     { results: [{ url: 'https://a.test', title: 1, snippet: '', date: null }] },
     { results: [{ url: 'https://a.test', title: '', snippet: 1, date: null }] },
     { results: [{ url: 'https://a.test', title: '', snippet: '', date: 1 }] },
+    { results: [{ url: 'https://a.test', title: '', snippet: '', summary: 1, date: null }] },
   ])('rejects malformed remote JSON %j', (body) => {
     expect(() => mapSearchResponse(body)).toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
   })
 })
 
 describe('DeepSeekSearchApiProvider availability', () => {
-  it('is unavailable without a key', async () => {
-    expect(await searchProvider({ ...options, apiKey: '' }).available()).toBe(false)
+  it('is unavailable without a key', () => {
+    expect(searchProvider({ ...options, auth: auth('') }).available()).toBe(false)
   })
 
-  it('is available with a key', async () => {
-    expect(await searchProvider(options).available()).toBe(true)
+  it('is available with a key', () => {
+    expect(searchProvider(options).available()).toBe(true)
   })
 
-  it('is unavailable when a resolver returns no credential', async () => {
-    expect(await searchProvider({ ...options, apiKey: '', resolveApiKey: async () => undefined }).available()).toBe(false)
+  it('is unavailable when a resolver returns no credential', () => {
+    expect(searchProvider({ ...options, auth: auth('') }).available()).toBe(false)
   })
 
-  it('is misconfigured when the base URL is unparseable', async () => {
-    expect(await searchProvider({ ...options, baseURL: 'not a url' }).available()).toBe(false)
+  it('is misconfigured when the base URL is unparseable', () => {
+    expect(searchProvider({ ...options, auth: auth('ds-key', 'not a url') }).available()).toBe(false)
   })
 
-  it.each([0, 1.5])('is unavailable with invalid count %j', async (count) => {
-    expect(await searchProvider({ ...options, count }).available()).toBe(false)
+  it.each([0, 1.5])('is unavailable with invalid count %j', (count) => {
+    expect(searchProvider({ ...options, count }).available()).toBe(false)
+  })
+
+  it.each([0, 1.5])('is unavailable with invalid requestsPerSecond %j', (requestsPerSecond) => {
+    expect(searchProvider({ ...options, requestsPerSecond }).available()).toBe(false)
   })
 })
 
@@ -123,6 +135,7 @@ describe('Search API session privacy', () => {
     const ctx = new Context()
     try {
       await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(AgentRegistry)
       await ctx.plugin(WebRuntime, { searchProvider: 'deepseek-search-api' })
       await ctx.plugin(webApiPlugin, { apiKey: 'ds-key' })
@@ -149,7 +162,8 @@ describe('Search API configuration and failures', () => {
     const ctx = new Context()
     try {
       await ctx.plugin(WebRuntime, { searchProvider: 'deepseek-search-api' })
-      await ctx.plugin(webApiPlugin, { apiKey: 'ds-key' })
+      ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: { DEEPSEEK_API_KEY: 'ds-key' } }]))
+      await ctx.plugin(webApiPlugin, {})
       await ctx.web.search({ query: 'q' })
       expect(fetchMock.mock.calls[0]?.[0]).toBe(`${DEEPSEEK_WEB_API_BASE_URL}/search`)
       expect(DEEPSEEK_WEB_API_BASE_URL).toBe('https://api.deepseek.com/v1/tools')
@@ -162,7 +176,8 @@ describe('Search API configuration and failures', () => {
     const ctx = new Context()
     try {
       await ctx.plugin(WebRuntime, { searchProvider: 'deepseek-search-api' })
-      await ctx.plugin(webApiPlugin, { apiKey: 'ds-key', baseURL: '' })
+      ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: { DEEPSEEK_API_KEY: 'ds-key' } }]))
+      await ctx.plugin(webApiPlugin, { baseURL: 'not a url' })
       await expect(ctx.web.search({ query: 'q' })).rejects.toMatchObject({ code: 'WEB_PROVIDER_CONFIGURED_UNAVAILABLE' })
       expect(fetchMock).not.toHaveBeenCalled()
     } finally { await ctx.fiber.dispose() }
@@ -173,16 +188,57 @@ describe('Search API configuration and failures', () => {
     await expect(searchProvider(options).search({ query: 'DeepSeek' })).rejects.toThrow('HTTP 502')
   })
 
-  it('names the Search API base in endpoint guidance', async () => {
+  it('names the Search settings in endpoint guidance', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: { message: 'not found' } }, { status: 404 })))
     await expect(searchProvider(options).search({ query: 'DeepSeek' })).rejects.toMatchObject({
       code: 'WEB_PROVIDER_ERROR',
       message: 'DeepSeek API error (HTTP 404): not found\n\n'
         + 'The web request used endpoint "https://api.deepseek.test/api/v1/tools/search". '
-        + 'Search endpoint configuration is separate from chat. If that endpoint is not intended, '
-        + 'guide the user to Plugins > Built-in plugin settings > Web search, where they can '
-        + 'change and save Search / Fetch API base URL. If that settings page is unavailable, the user can set '
-        + 'web-deepseek-api.baseURL to a trusted DeepSeek endpoint. Only the user should choose or change the endpoint.',
+        + 'Search sends its configured API key to web-deepseek-api.baseURL. Guide the user to correct'
+        + ' web-deepseek-api.baseURL and web-deepseek-api.apiKeyEnv if that endpoint is not intended. '
+        + 'Only the user should choose or change the endpoint.',
     })
+  })
+})
+
+describe('Search API request pacing', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('starts at most requestsPerSecond searches in any one-second window', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const startedAt: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      startedAt.push(performance.now())
+      return jsonResponse(searchResponse())
+    }))
+    const provider = searchProvider({ ...options, requestsPerSecond: 2 })
+    const { signal } = new AbortController()
+    const searches = Promise.all(['a', 'b', 'c', 'd', 'e'].map(query => provider.search({ query }, signal)))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(startedAt).toEqual([0, 0])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(startedAt).toEqual([0, 0])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(startedAt).toEqual([0, 0, 1001, 1001])
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(startedAt).toEqual([0, 0, 1001, 1001, 2002])
+    await expect(searches).resolves.toHaveLength(5)
+  })
+
+  it('fails a waiting search with WEB_ABORTED when its signal aborts', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fetchMock = vi.fn(async () => jsonResponse(searchResponse()))
+    vi.stubGlobal('fetch', fetchMock)
+    const provider = searchProvider({ ...options, requestsPerSecond: 1 })
+    await provider.search({ query: 'first' })
+    const controller = new AbortController()
+    const waiting = provider.search({ query: 'second' }, controller.signal)
+    const outcome = expect(waiting).rejects.toMatchObject({ code: 'WEB_ABORTED' })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(vi.getTimerCount()).toBe(1)
+    controller.abort(new Error('stop'))
+    await outcome
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
