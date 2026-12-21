@@ -6,6 +6,7 @@
  * @module @deepseek-ai/dsh-session-store
  */
 
+import { isAbsolute, posix, resolve, win32 } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -13,6 +14,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { Message, ToolHistory } from '@deepseek-ai/dsh-llm'
 import {
+  isSessionAbsolutePath,
   needsInheritedSeedMarker,
   SessionLogOffset,
   SessionSeq,
@@ -22,6 +24,7 @@ import type {
   EpochHeader,
   PluginRecord,
   PluginRecordMap,
+  ProjectDirectoryMapping,
   PluginRecordType,
   RequestContext,
   SessionEvent,
@@ -606,6 +609,68 @@ export class Session implements SessionInterface {
  * a session published outside that lifecycle persists nothing.
  */
 export class SessionStore extends Service implements SessionStoreInterface {
+  private readonly projectMappings = new Set<ProjectDirectoryMapping & { primaryRoot: string }>()
+
+  /**
+   * Register a device-local project mapping without changing persisted headers.
+   * @param mapping - Known device roots and the local directory.
+   * @returns the registering fiber's disposer.
+   */
+  registerProjectMapping(mapping: ProjectDirectoryMapping): () => Promise<void> {
+    const primaryRoot = mapping.roots[0]
+    if (!isAbsolute(mapping.directory) || primaryRoot === undefined || !mapping.roots.every(isSessionAbsolutePath)) {
+      throw new Error('session project mapping requires absolute roots and a local absolute directory')
+    }
+    const entry = { roots: [...mapping.roots], directory: resolve(mapping.directory), primaryRoot }
+    for (const current of this.projectMappings) {
+      if (current.roots.some(root => entry.roots.includes(root))) throw new Error('session project mapping root is already registered')
+    }
+    return this.ctx.effect(() => {
+      this.projectMappings.add(entry)
+      return () => { this.projectMappings.delete(entry) }
+    }, 'sessions.registerProjectMapping()')
+  }
+
+  /**
+   * Project a logged project path to this host, preserving root-relative suffixes.
+   * @param path - Persisted absolute directory or file path.
+   * @returns the mapped local path, or the original when no root contains it.
+   */
+  resolveProjectPath(path: string): string {
+    if (!isSessionAbsolutePath(path)) return path
+    let selected: { root: string; directory: string; relative: string[] } | undefined
+    for (const mapping of this.projectMappings) {
+      for (const root of mapping.roots) {
+        const dialect = /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? win32 : posix
+        if (posix.isAbsolute(root) !== posix.isAbsolute(path)) continue
+        const relative = dialect.relative(root, path)
+        if (relative === '..' || relative.startsWith(`..${dialect.sep}`) || dialect.isAbsolute(relative)) continue
+        if (selected === undefined || root.length > selected.root.length) {
+          selected = { root, directory: mapping.directory, relative: relative.split(dialect.sep) }
+        }
+      }
+    }
+    return selected === undefined ? path : resolve(selected.directory, ...selected.relative)
+  }
+
+  /**
+   * Record a local project path using the immutable original project's spelling.
+   * @param path - Local absolute directory.
+   * @param root - Original Session project root; omitted values use the mapping's first root.
+   * @returns a portable recorded path, or the original local path outside mapped projects.
+   */
+  resolveRecordedProjectPath(path: string, root?: string): string {
+    for (const mapping of this.projectMappings) {
+      if (root !== undefined && !mapping.roots.includes(root)) continue
+      const relative = (process.platform === 'win32' ? win32 : posix).relative(mapping.directory, path)
+      if (relative === '..' || relative.startsWith(`..${process.platform === 'win32' ? win32.sep : posix.sep}`) || isAbsolute(relative)) continue
+      const recordedRoot = root ?? mapping.primaryRoot
+      const dialect = /^[A-Za-z]:[\\/]|^\\\\/.test(recordedRoot) ? win32 : posix
+      return dialect.join(recordedRoot, ...relative.split(process.platform === 'win32' ? /[\\/]/ : /\//))
+    }
+    return path
+  }
+
   private store = new Map<SessionId, SessionEntry>()
   private readonly projections: SessionMessageProjection[] = []
 

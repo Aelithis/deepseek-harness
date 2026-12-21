@@ -7,6 +7,14 @@ import type { Session } from './session.ts'
 import type { SessionMessageProjection } from './surface.ts'
 import type { SessionId } from './types.ts'
 
+/** Local execution directory for the known roots of one synchronized project. */
+export interface ProjectDirectoryMapping {
+  /** Absolute project roots recorded by each device. */
+  roots: string[]
+  /** Absolute project directory on this host. */
+  directory: string
+}
+
 /**
  * The session store service (`ctx.sessions`): constructs Sessions from Session
  * data, enters, announces, flushes, and looks up live sessions, and holds the
@@ -14,6 +22,13 @@ import type { SessionId } from './types.ts'
  * implementing service.
  */
 export interface SessionStore {
+  /** Bind a recorded project to its local directory for the registering plugin's lifetime. */
+  registerProjectMapping(mapping: ProjectDirectoryMapping): () => Promise<void>
+  /** Resolve a recorded path for use on this device. */
+  resolveProjectPath(path: string): string
+  /** Preserve the shared spelling when creating a header or recording a Host move. */
+  resolveRecordedProjectPath(path: string, root?: string): string
+
   /** Borrowed definitions for detached replay; contributions live until their registering fibers unload. */
   readonly messageProjections: readonly SessionMessageProjection[]
 

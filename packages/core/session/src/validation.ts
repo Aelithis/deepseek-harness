@@ -4,12 +4,21 @@
  * @module @deepseek-ai/dsh-session/validation
  */
 
-import { isAbsolute } from 'node:path'
+import { posix } from 'node:path'
 import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from './types.ts'
 import type { SessionEvent, SessionHeader, SessionHeaderMeta, SessionId, SessionSeedEventState, SurfaceEventType } from './types.ts'
 import { validateSessionEventData } from './surface.ts'
+
+/**
+ * Recognize fully qualified persisted paths from supported host platforms.
+ * @param path - Persisted directory.
+ * @returns whether it is a POSIX, drive-qualified Windows, or UNC absolute path.
+ */
+export function isSessionAbsolutePath(path: string): boolean {
+  return posix.isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\]+\\[^\\]+/.test(path)
+}
 
 /** Validate and freeze one detached creation header in place. */
 function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
@@ -33,7 +42,7 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
   }
   if (record.cwd !== undefined) {
     if (typeof record.cwd !== 'string') throw new Error('session header cwd must be a string')
-    if (!isAbsolute(record.cwd)) {
+    if (!isSessionAbsolutePath(record.cwd)) {
       throw new Error(`session header cwd must be an absolute path, got "${record.cwd}"`)
     }
   }

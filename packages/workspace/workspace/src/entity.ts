@@ -48,6 +48,9 @@ export interface WorkspaceEntityHost {
    */
   candidateMatches(id: SessionId, path: string): boolean
 
+  /** Resolve a recorded project root on the local host. */
+  resolveProjectPath(path: string): string
+
   /**
    * Read one stored session header for attach validation.
    * @param id - The session whose header to read.
@@ -92,7 +95,7 @@ export class WorkspaceEntity implements Workspace {
   }
 
   get path(): string {
-    return this.record.path
+    return this.host.resolveProjectPath(this.record.path)
   }
 
   get title(): string {
@@ -135,7 +138,7 @@ export class WorkspaceEntity implements Workspace {
       }
       let cwd: string
       try {
-        cwd = await realpathNormalize(header.cwd)
+        cwd = await realpathNormalize(this.host.resolveProjectPath(header.cwd))
       } catch (error) {
         throw new Error(
           `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
@@ -149,7 +152,7 @@ export class WorkspaceEntity implements Workspace {
           + `its cwd '${header.cwd}' is not a directory`,
         )
       }
-      if (cwd !== this.record.path) {
+      if (cwd !== this.path) {
         throw new Error(
           `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
           + `its cwd resolves to '${cwd}'`,
@@ -193,7 +196,7 @@ export class WorkspaceEntity implements Workspace {
 
   async status(): Promise<'ok' | 'missing-dir'> {
     try {
-      return (await stat(this.record.path)).isDirectory() ? 'ok' : 'missing-dir'
+      return (await stat(this.path)).isDirectory() ? 'ok' : 'missing-dir'
     } catch {
       // Any stat failure (ENOENT, dangling parent, permission loss) means the
       // directory is not usable right now; the record itself never mutates.

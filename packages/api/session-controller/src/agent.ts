@@ -442,11 +442,12 @@ export class ApiSessionAgentController {
     } catch (error: unknown) {
       throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
     }
+    const canonical = await this.canonical(cwd)
     return (await this.ctx.agents.create({
       sessionId,
       agentOptions: this.agentOptions(),
       meta: {
-        cwd: await this.canonical(cwd),
+        cwd: this.ctx.sessions.resolveRecordedProjectPath?.(canonical) ?? canonical,
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
       },
       setup: composition.setup,
@@ -464,7 +465,9 @@ export class ApiSessionAgentController {
    * spelling such as a symlink whose canonical form the header records.
    */
   private async namesDirectory(recorded: string | undefined, requested: string): Promise<boolean> {
-    return recorded === requested || (recorded !== undefined && recorded === await this.canonical(requested))
+    if (recorded === undefined) return false
+    const local = this.ctx.sessions.resolveProjectPath?.(recorded) ?? recorded
+    return recorded === requested || local === requested || local === await this.canonical(requested)
   }
 
   private agentOptions(): AgentOptions {

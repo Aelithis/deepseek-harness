@@ -10,7 +10,7 @@ import { z as zod } from 'zod'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { isSessionAbsolutePath, type ProjectDirectoryMapping, type Session } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { WorkingDirectoryError } from './error.ts'
 
@@ -123,14 +123,14 @@ export class WorkingDirectoryService extends Service {
 
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
-    const directorySchema = zod.string().min(1).refine(isAbsolute).nullable()
+    const directorySchema = zod.string().min(1).refine(isSessionAbsolutePath).nullable()
     this.workingDirectoryProjectionHandle = await ctx.sessionProjections.register({
       key: 'workingDirectory',
       stateVersion: 3,
       stateSchema: directorySchema,
       init: header => header.cwd ?? null,
       apply: (state, event) => event.type === 'workspace-root/change' ? event.data.cwd : state,
-      wire: { viewSchema: directorySchema, view: state => state },
+      wire: { viewSchema: directorySchema, view: state => state === null ? null : this.localPath(state) },
     })
     const hostSchema = zod.object({ id: zod.string().min(1), cwd: zod.string() }).nullable()
     this.hostProjectionHandle = await ctx.sessionProjections.register({
@@ -153,6 +153,27 @@ export class WorkingDirectoryService extends Service {
     })
   }
 
+  /** Register a local project root without rewriting any Session header. */
+  registerProjectMapping(mapping: ProjectDirectoryMapping): () => Promise<void> {
+    const sessions = this.ctx.get('sessions')
+    if (!sessions) throw new WorkingDirectoryError('working-directory: sessions unavailable', 'WORKING_DIRECTORY_UNAVAILABLE')
+    return sessions.registerProjectMapping(mapping)
+  }
+
+  private localPath(path: string): string {
+    return this.ctx.get('sessions')?.resolveProjectPath?.(path) ?? path
+  }
+
+  private recordedPath(session: Session, directory: string): string {
+    return this.ctx.get('sessions')?.resolveRecordedProjectPath?.(directory, session.header.cwd) ?? directory
+  }
+
+  private requireLocal(path: string): void {
+    if (isSessionAbsolutePath(path) && (!isAbsolute(path) || (process.platform === 'win32' && path.startsWith('/')))) {
+      throw new WorkingDirectoryError(`working-directory: project directory requires a local mapping: ${JSON.stringify(path)}`, 'WORKING_DIRECTORY_UNAVAILABLE')
+    }
+  }
+
   /**
    * Read the committed directory without filesystem I/O: where relative paths resolve, and the workspace
    * root of everything that follows the Session's checkout.
@@ -161,7 +182,7 @@ export class WorkingDirectoryService extends Service {
    * default when none is recorded.
    */
   get(session: Session): string {
-    return this.workingDirectoryProjectionHandle.stateOf(session) ?? this.defaultDirectory
+    return this.localPath(this.workingDirectoryProjectionHandle.stateOf(session) ?? this.defaultDirectory)
   }
 
   /**
@@ -187,17 +208,18 @@ export class WorkingDirectoryService extends Service {
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
       const current = this.get(agent.session)
+      this.requireLocal(current)
       const target = await this.ctx.fs.resolve(current, { signal: control })
       const info = await this.ctx.fs.stat(target, control)
       control.throwIfAborted()
       agent.ctx.fiber.assertActive()
       if (info?.type === 'directory') {
         if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
-          agent.session.append('workspace-root/change', { cwd: current })
+          agent.session.append('workspace-root/change', { cwd: this.recordedPath(agent.session, current) })
         }
         return current
       }
-      const original = agent.session.header.cwd ?? this.defaultDirectory
+      const original = this.localPath(agent.session.header.cwd ?? this.defaultDirectory)
       const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(
         `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
         'WORKING_DIRECTORY_UNAVAILABLE',
@@ -221,9 +243,10 @@ export class WorkingDirectoryService extends Service {
    *   `working-directory/access` listener.
    */
   set(agent: Agent, path: string, signal?: AbortSignal): Promise<string> {
-    return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path, signal: control }, async () => {
+    const localPath = this.localPath(path)
+    return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: localPath, signal: control }, async () => {
       if (path.length === 0) throw new WorkingDirectoryError('working-directory: path must not be empty', 'WORKING_DIRECTORY_INVALID')
-      const directory = await this.directory(path, this.get(agent.session), control)
+      const directory = await this.directory(localPath, this.get(agent.session), control)
       this.commit(agent, directory, false, control)
       return directory
     }))
@@ -238,6 +261,8 @@ export class WorkingDirectoryService extends Service {
       'WORKING_DIRECTORY_NOT_FOUND',
     ),
   ): Promise<string> {
+    this.requireLocal(path)
+    this.requireLocal(cwd)
     const target = await this.ctx.fs.resolve(path, { cwd, signal })
     const info = await this.ctx.fs.stat(target, signal)
     signal.throwIfAborted()
@@ -250,7 +275,7 @@ export class WorkingDirectoryService extends Service {
     agent.ctx.fiber.assertActive()
     const previous = this.get(agent.session)
     if (previous === directory) return
-    agent.session.append('workspace-root/change', { cwd: directory })
+    agent.session.append('workspace-root/change', { cwd: this.recordedPath(agent.session, directory) })
     const notice = createUserMessage({
       content: [{
         type: 'text',

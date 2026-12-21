@@ -89,7 +89,8 @@ async function workspaceFileScopeOf(
   const stored = await ctx.get('sessionPersistence')?.stat(sessionId, signal === undefined ? undefined : { signal })
   if (stored === undefined) return undefined
   const cached = ctx.get('sessionProjections')?.getProjectionsFromCache(stored.header, ['workingDirectory'])?.values.workingDirectory
-  return { sessionId, workspaceRoot: cached ?? stored.header.cwd ?? ctx.sandboxPolicy.workspaceRoot }
+  const recorded = cached ?? stored.header.cwd ?? ctx.sandboxPolicy.workspaceRoot
+  return { sessionId, workspaceRoot: ctx.get('sessions')?.resolveProjectPath?.(recorded) ?? recorded }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {

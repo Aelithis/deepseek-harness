@@ -11,23 +11,22 @@ import { assertV4ForkResult } from './fork-result.ts'
 import { assertV4ToolResultMessage } from './tool-role.ts'
 import { assertReleasedV4Header } from './validation.ts'
 
-/** The origins V4 admits beyond the frozen V2 header codec's `subagent`. */
-type V4Origin = 'side' | 'rewind'
+type NativeMetadata = { readonly origin?: 'side' | 'rewind'; readonly cwd?: string }
 
-/**
- * Split the V4-only `side` and `rewind` origins from a header, because the frozen V2 header codec admits only
- * `subagent`.
- * @param header - V4 header object.
- * @returns the header for the V2 codec and the origin fields to restore on its result.
- */
+/** Keep V4 origins and portable absolute directories outside the frozen host-local V2 path check. */
 function splitV4Origin(
   header: Readonly<Record<string, unknown>>,
-): readonly [Readonly<Record<string, unknown>>, { readonly origin?: V4Origin }] {
-  const { origin, ...rest } = header
-  return origin === 'side' || origin === 'rewind' ? [rest, { origin }] : [header, {}]
+): readonly [Readonly<Record<string, unknown>>, NativeMetadata] {
+  const { origin, cwd, ...rest } = header
+  const nativeOrigin = origin === 'side' || origin === 'rewind'
+  const absolute = typeof cwd === 'string' && (cwd.startsWith('/') || /^[A-Za-z]:[\\/]/.test(cwd) || /^\\\\[^\\]+\\[^\\]+/.test(cwd))
+  return [
+    { ...rest, ...nativeOrigin || origin === undefined ? {} : { origin }, ...absolute || cwd === undefined ? {} : { cwd } },
+    { ...nativeOrigin ? { origin } : {}, ...absolute ? { cwd } : {} },
+  ]
 }
 
-function physicalV2(value: unknown): readonly [SessionFormatHeader, { readonly origin?: V4Origin }] {
+function physicalV2(value: unknown): readonly [SessionFormatHeader, NativeMetadata] {
   if (!isSessionFormatJsonObject(value) || value['version'] !== 4) throw new SessionFormatError('expected format v4 physical header')
   const [header, side] = splitV4Origin(value)
   return [{ ...header, version: 2 } as SessionFormatHeader, side]

@@ -21,8 +21,6 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { DeepSeekAuthCandidate, DeepSeekAuthKind, DeepSeekAuthUnresolved } from '@deepseek-ai/dsh-deepseek-auth'
-import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
-import type { Session } from '@deepseek-ai/dsh-session'
 import { errorMessage } from '@deepseek-ai/dsh-error'
 import type {} from '@deepseek-ai/dsh-web'
 import { DeepSeekFetchApiProvider } from './fetch.ts'
@@ -62,8 +60,6 @@ export interface Config {
    * share the account limit without coordination. Defaults to 5.
    */
   searchRequestsPerSecond: Volatile<number>
-  /** Send the triggering user question, bounded to 128 characters, as `ori_question`. Defaults to true. */
-  sendOriginalQuestion: Volatile<boolean>
   /**
    * Credential Search sends without {@link searchBaseURL} and {@link searchApiKeyEnv}. `auto` uses the conversation's
    * DeepSeek account or API key while it chats on a DeepSeek model route, and otherwise the API key, then the signed-in
@@ -91,7 +87,6 @@ export interface Config {
 export const Config = z.object({
   count: z.number().step(1).min(1).max(50).default(DEEPSEEK_DEFAULT_COUNT).volatile(),
   searchRequestsPerSecond: z.number().step(1).min(1).default(DEEPSEEK_SEARCH_REQUESTS_PER_SECOND).volatile(),
-  sendOriginalQuestion: z.boolean().default(true).volatile(),
   searchBilling: z.union(['auto', 'account', 'api-key'] as const).default('auto').volatile(),
   fetchBilling: z.union(['auto', 'account', 'api-key'] as const).default('auto').volatile(),
   searchBaseURL: z.string().volatile(),
@@ -138,18 +133,6 @@ const CAPABILITY = {
 } as const satisfies Record<Capability, { subject: DeepSeekWebGuidance['subject']; prefix: string; path: '/search' | '/fetch' }>
 
 /**
- * Read the text of the latest human prompt, the question that triggered the
- * current turn. Injected user-role context carries another source kind.
- * @param session - the initiating Session, when the search runs inside one.
- * @returns the prompt's joined text blocks, or undefined without a prompt.
- */
-function latestUserQuestion(session: Session | undefined): string | undefined {
-  const prompt = session?.deriveMessages().findLast(message => message.role === 'user' && message.source.kind === 'user')
-  if (prompt === undefined) return undefined
-  return extractTextContent(prompt.content, { separator: '\n' })
-}
-
-/**
  * Register the Search API and Fetch API providers over one live settings section. Each operation reads one settings
  * snapshot and the route of the initiating Session's latest model request; each `ready()` call reads one settings
  * snapshot and the route its caller names. Both resolve the same ordered credentials.
@@ -170,9 +153,6 @@ export function apply(ctx: Context, config: Config): void {
     ...current('search'),
     count: config.count.get(),
     requestsPerSecond: config.searchRequestsPerSecond.get(),
-    ...config.sendOriginalQuestion.get() ? {
-      originalQuestion: () => latestUserQuestion(ctx.get('agents')?.currentInitiator()?.session),
-    } : {},
   }))
   const fetchApi = new DeepSeekFetchApiProvider(() => current('fetch'))
   ctx.web.registerSearchProvider({
@@ -227,7 +207,7 @@ function resolveTarget(
     } }
   }
   const candidates = ctx.deepseekAuth.candidates({
-    consumer: name, accepts: ['account', 'api-key'], billing: own.billing, route: llmProvider,
+    consumer: name, accepts: ['api-key'], billing: 'api-key', route: llmProvider,
     destination: { path: `${TOOLS_PATH}${path}` },
   })
   const rule: Rule = own.billing !== 'auto' ? own.billing : CONVERSATION_RULE[ctx.deepseekAuth.routeKind(llmProvider) ?? 'other']
