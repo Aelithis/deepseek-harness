@@ -180,6 +180,9 @@ export function createElectronBuilderConfig(
       category: 'public.app-category.developer-tools',
       // macOS matches the application locale against this bundle, not Electron Framework resources.
       extendInfo: {
+        ...(unsigned && packagesMacOS && resolvedArch === 'arm64' && env.DSH_PRIVATE_DOCK_HOME
+          ? { LSEnvironment: { DSH_HOME: env.DSH_PRIVATE_DOCK_HOME } }
+          : {}),
         CFBundleLocalizations: ['en', 'zh_CN', 'ja', 'es', 'fr', 'de', 'ru', 'pt'],
         NSMicrophoneUsageDescription: 'DeepSeek Harness uses your microphone to transcribe speech into message drafts.',
       },

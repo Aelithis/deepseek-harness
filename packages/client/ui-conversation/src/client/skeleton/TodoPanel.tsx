@@ -102,9 +102,11 @@ export function TodoPanel({ todos, t }: TodoPanelProps) {
 /** Props for the projected todo dock. */
 export type TodoDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<'conversation'>
 
-/** Renders the current todo projection, or nothing when it is absent. */
-export function TodoDock({ useProjection, t }: TodoDockProps) {
+/** Keep unfinished plans visible and retire the completed checklist when the turn ends. */
+export function TodoDock({ useSession, useProjection, t }: TodoDockProps) {
   const todos = useProjection('todos')
+  const running = useSession(s => s.running)
+  if (!running && todos?.every(item => item.status === 'completed')) return null
   return <TodoPanel todos={todos ?? []} t={t} />
 }
 

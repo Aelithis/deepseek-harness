@@ -15,6 +15,8 @@ jobs:
   build:
     if: github.repository == 'Aelithis/deepseek-harness'
     runs-on: macos-15
+    env:
+      DSH_PRIVATE_DOCK_HOME: /Volumes/Aelith/DSH/数据
     timeout-minutes: 180
     permissions:
       contents: read
@@ -45,10 +47,39 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           pnpm install --frozen-lockfile
+      - name: 装入同版官方电脑操作辅助程序
+        shell: bash
+        run: |
+          version=$(node -p "require('./packages/computer-use/cua-macos/package.json').version")
+          test "$version" = 0.3.0-rc.4
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 2 -o cua.tgz "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-$version.tgz"
+          test "$(openssl dgst -sha512 -binary cua.tgz | openssl base64 -A)" = 'CpsiQYC8G7E6ps4OK6du6uH22RJkMCkuntoj9tbk+GvYFEVeal10bK6hX995gSV59/ZRVI/Ei8iR5ID3ze6s0w=='
+          mkdir cua
+          tar -xzf cua.tgz -C cua package/native/bin package/cua-helper.json
+          cd "$GITHUB_WORKSPACE"
+          node --import tsx --input-type=module <<'NODE'
+          import { stageCuaHelperPayload } from './scripts/cua-helper/payload.ts'
+          // The official digest includes Desktop packaging scripts changed in the private fork.
+          // Recompute on the unmodified upstream tag when refreshing the pinned npm tarball.
+          stageCuaHelperPayload(process.env.RUNNER_TEMP + '/cua/package', 'packages/computer-use/cua-macos', {
+            sourceDigest: '188f8f9f8dea5725b3eea8d6ec91c54ade6f33817cb40ed9f4325d081b878d29',
+          })
+          NODE
       - name: 构建 Mac ARM64 DMG 并核对运行时
         env:
           DSH_PRIVATE_FAST_MAC: ${{ inputs.full_checks && '0' || '1' }}
         run: pnpm run package:desktop:mac:arm64:unsigned
+      - name: 核对成品辅助程序原签名和 Dock 数据目录
+        shell: bash
+        run: |
+          app='apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/mac-arm64/DSH Private.app'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSEnvironment:DSH_HOME' "$app/Contents/Info.plist")" = "$DSH_PRIVATE_DOCK_HOME"
+          bin="$app/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64"
+          bundle=$(node -p "require('./packages/computer-use/cua-macos/native/bin/darwin-arm64/current.json').bundle")
+          helper="$bin/$bundle/DSH Computer Use.app"
+          test -x "$helper/Contents/MacOS/dsh-cua-native"
+          codesign --verify --deep --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "NAN929V4UM"' "$helper"
       - name: 验证窗口尺寸恢复
         if: inputs.full_checks
         run: |
