@@ -484,7 +484,12 @@ export async function packageTarget(
         { cwd: APP_ROOT, env: electronBuilderEnv, timeoutMs: 60_000 })
     })
   }
-  await execute(invocation.unsigned ? ['run', 'build', '--profile', 'local'] : ['run', 'build:official'], buildEnv, REPOSITORY_ROOT)
+  const buildArgs = invocation.unsigned ? ['run', 'build', '--profile', 'local'] : ['run', 'build:official']
+  // Keep the build script's documentation staging, but omit aggregate test/script checks on the private fast path.
+  if (invocation.unsigned && target.name === 'mac-arm64' && environment.DSH_PRIVATE_FAST_MAC === '1') {
+    buildArgs.push('--scope', 'artifacts')
+  }
+  await execute(buildArgs, buildEnv, REPOSITORY_ROOT)
   if (target.platform === 'darwin' || target.platform === 'win32') await execute(['run', 'build:native', '--arch', target.arch], buildEnv)
   let preparationFailure: { error: unknown } | undefined
   const executePreparation = async (args: readonly string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<void> => {

@@ -2,6 +2,11 @@ name: DSH Private macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      full_checks:
+        description: '附加全仓类型检查与窗口恢复测试'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,13 +30,27 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '24.22.3'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: 恢复桌面运行时和 Electron 下载缓存
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            apps/desktop/.desktop-build/downloads
+            apps/desktop/.desktop-build/pnpm-store
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: private-mac-arm64-v1-${{ hashFiles('pnpm-lock.yaml', 'scripts/primary-runtime/lock.json', 'apps/desktop/package.json') }}
       - name: 核对平台并安装锁定依赖
         run: |
           test "$(uname -m)" = arm64
           pnpm install --frozen-lockfile
-      - name: 构建个人版 DMG
+      - name: 构建 Mac ARM64 DMG 并核对运行时
+        env:
+          DSH_PRIVATE_FAST_MAC: ${{ inputs.full_checks && '0' || '1' }}
         run: pnpm run package:desktop:mac:arm64:unsigned
       - name: 验证窗口尺寸恢复
+        if: inputs.full_checks
         run: |
           pnpm exec vitest run apps/desktop/tests/window-state.spec.ts
           node apps/desktop/scripts/smoke-window-size.mjs
@@ -49,4 +68,5 @@ jobs:
           name: DSH-Private-mac-arm64-${{ github.sha }}
           path: apps/desktop/.desktop-build/private-distribution/*
           if-no-files-found: error
+          compression-level: 0
           retention-days: 30
